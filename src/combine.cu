@@ -232,7 +232,18 @@ __global__ void mapKernel(
     // 5. Calculate the position of element in out_array according to out_index and out_strides
     // 6. Apply the unary function to the input element and write the output to the out memory
     
-    assert(false && "Not Implemented");
+    int ordinal = blockIdx.x * blockDim.x + threadIdx.x;
+    
+    to_index(ordinal, out_shape, out_index, shape_size);
+    
+    broadcast_index(
+        out_index, out_shape, in_shape, in_index, shape_size, shape_size
+    );
+    
+    int in_pos = index_to_position(in_index, in_strides);
+    int out_pos = index_to_position(out_index, out_strides);
+    
+    out[out_pos] = fn(fn_id, in_storage[in_pos]);
     /// END ASSIGN2_1
 }
 
