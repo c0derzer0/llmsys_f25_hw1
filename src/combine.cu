@@ -234,16 +234,18 @@ __global__ void mapKernel(
     
     int ordinal = blockIdx.x * blockDim.x + threadIdx.x;
     
-    to_index(ordinal, out_shape, out_index, shape_size);
-    
-    broadcast_index(
-        out_index, out_shape, in_shape, in_index, shape_size, shape_size
-    );
-    
-    int in_pos = index_to_position(in_index, in_strides);
-    int out_pos = index_to_position(out_index, out_strides);
-    
-    out[out_pos] = fn(fn_id, in_storage[in_pos]);
+    if (ordinal < out_size) {
+      to_index(ordinal, out_shape, out_index, shape_size);
+      
+      broadcast_index(
+          out_index, out_shape, in_shape, in_index, shape_size, shape_size
+      );
+      
+      int in_pos = index_to_position(in_index, in_strides, shape_size);
+      int out_pos = index_to_position(out_index, out_strides, shape_size);
+      
+          out[out_pos] = fn(fn_id, in_storage[in_pos]);
+    }
     /// END ASSIGN2_1
 }
 
@@ -310,7 +312,19 @@ __global__ void zipKernel(
     // 7.Calculate the position of element in b_array according to b_index and b_strides
     // 8. Apply the binary function to the input elements in a_array & b_array and write the output to the out memory
     
-    assert(false && "Not Implemented");
+    int ordinal = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (ordinal < out_size) {
+      to_index(ordinal, out_shape, out_index, out_shape_size);
+      int out_pos = index_to_position(out_index, out_strides, out_shape_size);
+      
+      broadcast_index(out_index, out_shape, a_shape, a_index, out_shape_size, a_shape_size);
+      int a_pos = index_to_position(a_index, a_strides, a_shape_size);
+
+      broadcast_index(out_index, out_shape, b_shape, b_index, out_shape_size, b_shape_size);
+      int b_pos = index_to_position(b_index, b_strides, b_shape_size);
+      out[out_pos] = fn(fn_id, a_storage[a_pos], b_storage[b_pos]);
+    }
     /// END ASSIGN2_2
 }
 
@@ -367,7 +381,38 @@ __global__ void reduceKernel(
     // 4. Iterate over the reduce_dim dimension of the input array to compute the reduced value
     // 5. Write the reduced value to out memory
     
-    assert(false && "Not Implemented");
+    int ordinal = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ordinal < out_size) {
+      //printf("reduce_dim: %d\n", reduce_dim);
+      to_index(ordinal, out_shape, out_index, shape_size);
+      //printf("ordinal: %d\n", ordinal);
+
+      // for (int i = 0; i < shape_size; i++) {
+      //   printf("out_index[%d]: %d\n", i, out_index[i]);
+      // }
+
+      float reduced_value = reduce_value;
+      int out_pos = index_to_position(out_index, out_strides, shape_size);
+      // printf("out_pos: %d\n", out_pos);
+      int a_index[MAX_DIMS];
+      for (int i = 0; i < shape_size; i++) {
+        a_index[i] = out_index[i];
+      }
+
+      // for (int i = 0; i < shape_size; i++) {
+      //   printf("a_strides[%d]: %d\n", i, a_strides[i]);
+      // }
+
+      //printf("a_strides[reduce_dim]: %d\n", a_strides[reduce_dim]);
+      for (int reduced_dim_idx = 0; reduced_dim_idx < a_shape[reduce_dim]; reduced_dim_idx++){
+        a_index[reduce_dim] = reduced_dim_idx;
+       
+        int a_pos = index_to_position(a_index, a_strides, shape_size);
+        reduced_value = fn(fn_id, reduced_value, a_storage[a_pos]);
+      }
+      out[out_pos] = reduced_value;
+      
+    }
     /// END ASSIGN2_3
 }
 
@@ -418,6 +463,7 @@ __global__ void MatrixMultiplyKernel(
     int b_batch_stride = b_shape[0] > 1 ? b_strides[0] : 0;
 
 
+
     /// BEGIN ASSIGN2_4
     /// TODO
     // Hints:
@@ -429,7 +475,64 @@ __global__ void MatrixMultiplyKernel(
     // 6. Synchronize to make sure all threads are done computing the output tile for (row, col)
     // 7. Write the output to global memory
 
-    assert(false && "Not Implemented");
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    int out_index[3] = {batch, row, col};
+    int num_dims = 3;
+    int out_pos = index_to_position(out_index, out_strides, num_dims);
+   
+
+    int m = a_shape[1];
+    int n = a_shape[2];
+    int p = b_shape[2];
+
+    // if (row == 1 && col == 0) {
+    //   printf("batch: %d\n", batch);
+    //   printf("p: %d\n", p);
+    //   printf("out_pos: %d\n", out_pos);
+    // }
+    
+    float out_value = 0.0;
+    int a_strides_all[3] = {a_batch_stride, a_strides[1], a_strides[2]};
+    int b_strides_all[3] = {b_batch_stride, b_strides[1], b_strides[2]};
+    
+    for (int phase = 0; phase < (n+TILE-1)/TILE; phase++) {
+      // Load matrix A into shared memory
+      if ((phase * TILE + threadIdx.x < n) && (row < m)) {
+        int a_row = row;
+        int a_col = phase * TILE + threadIdx.x;
+        int a_index[3] = {batch, a_row, a_col};
+        int a_pos = index_to_position(a_index, a_strides_all, num_dims);
+        a_shared[threadIdx.y][threadIdx.x] = a_storage[a_pos];
+      }
+      else {
+        a_shared[threadIdx.y][threadIdx.x] = 0.0;
+      }
+
+      // Load matrix B into shared memory
+      if ((phase * TILE + threadIdx.y < n) && (col < p)) {
+        int b_row = phase * TILE + threadIdx.y;
+        int b_col = col;
+        int b_index[3] = {batch, b_row, b_col};
+        int b_pos = index_to_position(b_index, b_strides_all, num_dims);
+        b_shared[threadIdx.y][threadIdx.x] = b_storage[b_pos];
+      } 
+      else {
+        b_shared[threadIdx.y][threadIdx.x] = 0.0;
+      }
+      __syncthreads();
+
+      // Compute partial result
+      for (int ki = 0; ki < TILE; ki++) {
+        out_value += a_shared[threadIdx.y][ki] * b_shared[ki][threadIdx.x];
+      }
+      __syncthreads();
+    }
+    
+    // Write result with bounds checking
+    if (row < m && col < p) { 
+      out[out_pos] = out_value;
+    }
     /// END ASSIGN2_4
 }
 
@@ -476,7 +579,7 @@ void MatrixMultiply(
 
     int threadsPerBlock = 32;
     dim3 blockDims(threadsPerBlock, threadsPerBlock, 1); // Adjust these values based on your specific requirements
-    dim3 gridDims((m + threadsPerBlock - 1) / threadsPerBlock, (p + threadsPerBlock - 1) / threadsPerBlock, batch);
+    dim3 gridDims((p + threadsPerBlock - 1) / threadsPerBlock, (m + threadsPerBlock - 1) / threadsPerBlock, batch);
     MatrixMultiplyKernel<<<gridDims, blockDims>>>(
         d_out, d_out_shape, d_out_strides, d_a, d_a_shape, d_a_strides, d_b, d_b_shape, d_b_strides
     );
